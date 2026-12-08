@@ -65,6 +65,7 @@
     ids.forEach((id, index) => {
       const status = statuses[index]
       const connected = Boolean(status && status.success && status.state === 'CONNECTED')
+      const orphan = Boolean(status && status.state === 'ORPHAN')
       const row = document.createElement('tr')
 
       const idCell = document.createElement('td')
@@ -74,8 +75,16 @@
 
       const statusCell = document.createElement('td')
       const badge = document.createElement('span')
-      badge.className = 'badge ' + (connected ? 'badge-connected' : 'badge-pending')
-      badge.textContent = (status && status.state) || 'STARTING'
+      let badgeClass = 'badge-pending'
+      let badgeText = (status && status.state) || 'STARTING'
+      if (connected) {
+        badgeClass = 'badge-connected'
+      } else if (orphan) {
+        badgeClass = 'badge-orphan'
+        badgeText = 'ORPHAN'
+      }
+      badge.className = 'badge ' + badgeClass
+      badge.textContent = badgeText
       statusCell.appendChild(badge)
       row.appendChild(statusCell)
 
@@ -83,14 +92,20 @@
       actionsCell.className = 'actions-cell'
       const actions = document.createElement('div')
       actions.className = 'actions'
-      if (connected) {
-        actions.appendChild(actionButton('Details', () => openDetailsModal(id)))
+      if (orphan) {
+        // Failed/crashed init: folder on disk, no running client
+        actions.appendChild(actionButton('Start', () => sessionAction(id, 'start')))
+        actions.appendChild(actionButton('Delete', () => sessionAction(id, 'terminate', 'Delete orphan session "' + id + '"? This removes saved auth data.'), 'danger'))
       } else {
-        actions.appendChild(actionButton('Show QR', () => openQrModal(id)))
+        if (connected) {
+          actions.appendChild(actionButton('Details', () => openDetailsModal(id)))
+        } else {
+          actions.appendChild(actionButton('Show QR', () => openQrModal(id)))
+        }
+        actions.appendChild(actionButton('Restart', () => sessionAction(id, 'restart')))
+        actions.appendChild(actionButton('Stop', () => sessionAction(id, 'stop')))
+        actions.appendChild(actionButton('Terminate', () => sessionAction(id, 'terminate', 'Terminate session "' + id + '"? This logs out the linked device.'), 'danger'))
       }
-      actions.appendChild(actionButton('Restart', () => sessionAction(id, 'restart')))
-      actions.appendChild(actionButton('Stop', () => sessionAction(id, 'stop')))
-      actions.appendChild(actionButton('Terminate', () => sessionAction(id, 'terminate', 'Terminate session "' + id + '"? This logs out the linked device.'), 'danger'))
       actionsCell.appendChild(actions)
       row.appendChild(actionsCell)
 

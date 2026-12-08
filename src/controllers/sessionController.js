@@ -1,5 +1,5 @@
 const qr = require('qr-image')
-const { setupSession, deleteSession, reloadSession, validateSession, flushSessions, destroySession, sessions, setSessionWebhook, getSessionWebhook } = require('../sessions')
+const { setupSession, deleteSession, reloadSession, validateSession, flushSessions, destroySession, sessions, setSessionWebhook, getSessionWebhook, listSessionIds, sessionFolderExists } = require('../sessions')
 const { sendErrorResponse, waitForNestedObject, exposeFunctionIfAbsent } = require('../utils')
 const { logger } = require('../logger')
 
@@ -255,6 +255,10 @@ const statusSession = async (req, res) => {
   const sessionId = req.params.sessionId
   try {
     const sessionData = await validateSession(sessionId)
+    if (sessionData.message === 'session_not_found' && await sessionFolderExists(sessionId)) {
+      // Auth data on disk but no running client (failed init / crash)
+      return res.json({ success: false, state: 'ORPHAN', message: 'session_not_running' })
+    }
     /* #swagger.responses[200] = {
       description: "Status of the session.",
       content: {
@@ -401,7 +405,12 @@ const terminateSession = async (req, res) => {
   try {
     const validation = await validateSession(sessionId)
     if (validation.message === 'session_not_found') {
-      return res.json(validation)
+      if (!(await sessionFolderExists(sessionId))) {
+        return res.json(validation)
+      }
+      // Orphan folder from failed/crashed init — remove auth data
+      await deleteSession(sessionId, validation)
+      return res.json({ success: true, message: 'Orphan session folder removed' })
     }
     await deleteSession(sessionId, validation)
     /* #swagger.responses[200] = {
@@ -548,7 +557,7 @@ const requestPairingCode = async (req, res) => {
  */
 const getSessions = async (req, res) => {
   // #swagger.summary = 'Get all sessions'
-  // #swagger.description = 'Get all sessions.'
+  // #swagger.description = 'Get all sessions (running clients and leftover session folders on disk).'
   /* #swagger.responses[200] = {
       description: "Retrieved all sessions.",
       content: {
@@ -558,7 +567,8 @@ const getSessions = async (req, res) => {
       }
     }
   */
-  return res.json({ success: true, result: Array.from(sessions.keys()) })
+  const result = await listSessionIds()
+  return res.json({ success: true, result })
 }
 
 /**

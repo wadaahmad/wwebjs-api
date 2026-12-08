@@ -104,6 +104,56 @@ const validateSession = async (sessionId) => {
 // Session Management
 // ═══════════════════════════════════════════════════════════════════
 
+const sessionFolderExists = async (sessionId) => {
+  const targetDirPath = path.join(sessionFolderPath, `session-${sessionId}`)
+  return fs.promises.access(targetDirPath).then(() => true).catch(() => false)
+}
+
+// Active Map entries plus leftover LocalAuth folders (failed/crashed init)
+const listSessionIds = async () => {
+  const ids = new Set(sessions.keys())
+  try {
+    await fs.promises.mkdir(sessionFolderPath, { recursive: true })
+    const files = await fs.promises.readdir(sessionFolderPath)
+    for (const file of files) {
+      const match = file.match(/^session-(.+)$/)
+      if (match) {
+        ids.add(match[1])
+      }
+    }
+  } catch (error) {
+    logger.error(error, 'Failed to list session folders')
+  }
+  return Array.from(ids)
+}
+
+const cleanupFailedClient = async (sessionId, client) => {
+  try {
+    await terminateWebSocketServer(sessionId)
+  } catch (error) {
+    logger.error({ sessionId, err: error }, 'Failed to terminate WebSocket server after init error')
+  }
+  if (!client) {
+    return
+  }
+  try {
+    client.pupPage?.removeAllListeners('close')
+    client.pupPage?.removeAllListeners('error')
+  } catch (error) { /* ignore */ }
+  try {
+    await client.destroy()
+  } catch (error) {
+    try {
+      const childProcess = client.pupBrowser?.process?.()
+      if (childProcess) {
+        childProcess.kill(9)
+      }
+    } catch (killError) {
+      logger.error({ sessionId, err: killError }, 'Failed to force-kill browser after init error')
+    }
+  }
+}
+
 // Function to handle client session restoration
 const restoreSessions = async () => {
   try {
@@ -244,6 +294,7 @@ const setupSession = async (sessionId, options = {}) => {
       }
     } catch (error) {
       logger.error({ sessionId, err: error }, 'Initialize error')
+      await cleanupFailedClient(sessionId, client)
       throw error
     }
 
@@ -615,12 +666,26 @@ const destroySession = async (sessionId) => {
     } catch (error) {
       logger.error({ sessionId, err: error }, 'Failed to terminate WebSocket server')
     }
-    await client.destroy()
+    try {
+      await client.destroy()
+    } catch (error) {
+      const childProcess = client.pupBrowser?.process?.()
+      if (childProcess) {
+        childProcess.kill(9)
+      }
+    }
     // Wait 10 secs for client.pupBrowser to be disconnected
     let maxDelay = 0
     while (client.pupBrowser?.isConnected() && (maxDelay < 10)) {
       await new Promise(resolve => setTimeout(resolve, 1000))
       maxDelay++
+    }
+    // Force-kill if browser is still connected after waiting
+    if (client.pupBrowser?.isConnected()) {
+      const childProcess = client.pupBrowser.process?.()
+      if (childProcess) {
+        childProcess.kill(9)
+      }
     }
     sessions.delete(sessionId)
   } catch (error) {
@@ -633,6 +698,11 @@ const deleteSession = async (sessionId, validation) => {
   try {
     const client = sessions.get(sessionId)
     if (!client) {
+      // Failed/crashed init leaves LocalAuth on disk with no in-memory client
+      if (await sessionFolderExists(sessionId)) {
+        logger.info({ sessionId }, 'Removing orphan session folder')
+        await deleteSessionFolder(sessionId)
+      }
       return
     }
     client.pupPage?.removeAllListeners('close')
@@ -653,7 +723,7 @@ const deleteSession = async (sessionId, validation) => {
     }
     // Wait 10 secs for client.pupBrowser to be disconnected before deleting the folder
     let maxDelay = 0
-    while (client.pupBrowser.isConnected() && (maxDelay < 10)) {
+    while (client.pupBrowser?.isConnected() && (maxDelay < 10)) {
       await new Promise(resolve => setTimeout(resolve, 1000))
       maxDelay++
     }
@@ -698,5 +768,7 @@ module.exports = {
   flushSessions,
   destroySession,
   setSessionWebhook,
-  getSessionWebhook
+  getSessionWebhook,
+  listSessionIds,
+  sessionFolderExists
 }

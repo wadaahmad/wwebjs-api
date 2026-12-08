@@ -219,6 +219,11 @@ td.actions-cell {
   color: #8a6d1a;
 }
 
+.badge-orphan {
+  background: #f8d7da;
+  color: #842029;
+}
+
 .empty {
   color: var(--muted);
   text-align: center;

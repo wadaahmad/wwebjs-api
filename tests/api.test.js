@@ -235,6 +235,29 @@ describe('Session endpoints - no active session', () => {
     expect(response.body).toEqual({ success: true, message: 'Flush completed successfully' })
   })
 
+  it('lists and terminates orphan session folders left after failed init', async () => {
+    const orphanPath = `${process.env.SESSIONS_PATH}/session-orphan42`
+    fs.mkdirSync(orphanPath, { recursive: true })
+    fs.writeFileSync(`${orphanPath}/.keep`, '')
+
+    const listed = await request(app).get('/session/getSessions').set('x-api-key', 'test_api_key')
+    expect(listed.status).toBe(200)
+    expect(listed.body.success).toBe(true)
+    expect(listed.body.result).toContain('orphan42')
+
+    const status = await request(app).get('/session/status/orphan42').set('x-api-key', 'test_api_key')
+    expect(status.status).toBe(200)
+    expect(status.body).toEqual({ success: false, state: 'ORPHAN', message: 'session_not_running' })
+
+    const terminated = await request(app).get('/session/terminate/orphan42').set('x-api-key', 'test_api_key')
+    expect(terminated.status).toBe(200)
+    expect(terminated.body).toEqual({ success: true, message: 'Orphan session folder removed' })
+    expect(fs.existsSync(orphanPath)).toBe(false)
+
+    const listedAfter = await request(app).get('/session/getSessions').set('x-api-key', 'test_api_key')
+    expect(listedAfter.body.result).not.toContain('orphan42')
+  })
+
   it('POST /session/requestPairingCode/:id returns session_not_found', async () => {
     const response = await request(app).post('/session/requestPairingCode/nonexistent')
       .set('x-api-key', 'test_api_key')
