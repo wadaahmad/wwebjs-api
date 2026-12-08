@@ -1,11 +1,10 @@
-# The version property is now optional in modern Docker Compose
-# version: '3.8'
-
+# Local registry (build-once on bm2): REGISTRY / IMAGE_TAG — see update-live.sh + deploy.php
 name: wwebjs-api
 
 services:
   api:
-    image: avoylenko/wwebjs-api:latest
+    build: .
+    image: ${REGISTRY:-192.168.1.20:4321}/${IMAGE_NAME:-wwebjs-api}:${IMAGE_TAG:-local}
     container_name: wwebjs-api
     restart: always
     ports:
@@ -13,9 +12,8 @@ services:
     env_file: .env
     volumes:
       # Use a named Docker volume so WhatsApp sessions persist across
-      # container recreations / redeploys (e.g. on Dokploy). The data lives
-      # in Docker-managed storage, NOT inside the repository directory, so a
-      # fresh deploy no longer resets the session.
+      # container recreations / redeploys. The data lives in Docker-managed
+      # storage, NOT inside the repository directory.
       - wwebjs_sessions:/usr/src/app/sessions
     # Optional: route Chromium (WhatsApp Web) traffic through an outbound proxy.
     # Set PROXY_URL (and optionally PROXY_USERNAME / PROXY_PASSWORD for HTTP
@@ -29,7 +27,7 @@ services:
     #   - tinyproxy
     # Optional healthcheck
     # healthcheck:
-    #   test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+    #   test: ["CMD", "curl", "-f", "http://localhost:3000/ping"]
     #   interval: 30s
     #   timeout: 10s
     #   retries: 3

@@ -1,0 +1,93 @@
+<?php
+
+namespace Deployer;
+
+require 'recipe/common.php';
+
+// Project name
+set('application', 'wwebjs-api');
+
+// [Optional] Allocate tty for git clone. Default value is false.
+set('git_tty', true);
+
+// Shared files/dirs between deploys
+set('shared_files', []);
+set('shared_dirs', []);
+
+// Writable dirs by web server
+set('writable_dirs', []);
+
+// Hosts — build/push on bm2 only; runtime on bm3 only
+host('edfalbm2')
+    ->hostname('edfalbm2')
+    ->configFile('~/.ssh/config')
+    ->identityFile('~/.ssh/id_rsa')
+    ->stage('live')
+    ->set('deploy_path', '/var/www/web/wwebjs-api/')
+    ->set('application_dir', '/var/www/web/wwebjs-api/')
+    ->set('script_file', 'update-live.sh')
+    ->set('registry_build', true)
+    ->set('deploy_runtime', false);
+
+host('edfalbm3')
+    ->hostname('edfalbm3')
+    ->configFile('~/.ssh/config')
+    ->identityFile('~/.ssh/id_rsa')
+    ->stage('live')
+    ->set('deploy_path', '/var/www/web/wwebjs-api/')
+    ->set('application_dir', '/var/www/web/wwebjs-api/')
+    ->set('script_file', 'update-live.sh')
+    ->set('registry_build', false)
+    ->set('deploy_runtime', true);
+
+// Tasks
+
+task('script:permit', function () {
+    run('sudo /usr/local/sbin/permit.sh {{application_dir}}', ['tty' => true]);
+});
+
+task('script:addexec', function () {
+    run('chmod +x {{deploy_path}}{{script_file}}', ['tty' => true]);
+});
+
+desc('Remove tmp directory');
+task('script:remove-tmp', function () {
+    run('rm -rf /tmp');
+});
+
+desc('Build and push image to local registry (builder hosts only)');
+task('registry:build', function () {
+    if (!get('registry_build')) {
+        writeln('Skip registry:build on ' . get('hostname'));
+        return;
+    }
+    run('cd {{deploy_path}} && REGISTRY_BUILD=1 ./{{script_file}}', ['tty' => true]);
+});
+
+desc('Deploy script');
+task('script:deploy', function () {
+    if (!get('deploy_runtime')) {
+        writeln('Skip script:deploy on builder-only host ' . get('hostname'));
+        return;
+    }
+    run('cd {{deploy_path}} && REGISTRY_BUILD=0 ./{{script_file}}', ['tty' => true]);
+});
+
+desc('Docker compose ps');
+task('docker:ps', function () {
+    run('cd {{deploy_path}} && docker compose ps', ['tty' => true]);
+});
+
+desc('Docker compose logs (api)');
+task('docker:logs', function () {
+    run('cd {{deploy_path}} && docker compose logs -f --tail=200 api', ['tty' => true]);
+});
+
+desc('Deploy your project');
+task('deploy', [
+    'registry:build',
+    'script:deploy',
+]);
+
+// [Optional] If deploy fails automatically unlock.
+after('deploy:failed', 'deploy:unlock');
