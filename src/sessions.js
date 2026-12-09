@@ -269,7 +269,7 @@ const runClientInitialize = async (sessionId, client, options = {}) => {
     }
     client.initStatus = 'ready'
     startingSessions.delete(sessionId)
-    triggerWebSocket(sessionId, 'status', { status: 'ready' })
+    triggerWebSocket(sessionId, 'status', { status: 'initialized' })
   } catch (error) {
     logger.error({ sessionId, err: error }, 'Initialize error')
     triggerWebSocket(sessionId, 'status', { status: 'init_failed', error: error.message })
