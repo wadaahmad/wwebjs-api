@@ -1,6 +1,6 @@
 const qr = require('qr-image')
 const { setupSession, deleteSession, reloadSession, validateSession, flushSessions, destroySession, sessions, setSessionWebhook, getSessionWebhook, listSessionIds, sessionFolderExists } = require('../sessions')
-const { sendErrorResponse, waitForNestedObject, exposeFunctionIfAbsent } = require('../utils')
+const { sendErrorResponse, exposeFunctionIfAbsent } = require('../utils')
 const { logger } = require('../logger')
 
 // Accept only absolute http(s) URLs. Private/loopback hosts are allowed on purpose (e.g. local n8n), like BASE_WEBHOOK_URL
@@ -54,7 +54,8 @@ const startSession = async (req, res) => {
       return sendErrorResponse(res, 400, 'webhookUrl must be an absolute http(s) URL')
     }
 
-    const setupSessionReturn = await setupSession(sessionId, { webhookUrl })
+    // Async start: register client + WS immediately; Chromium initialize() runs in background.
+    const setupSessionReturn = await setupSession(sessionId, { webhookUrl, waitForInit: false })
     if (!setupSessionReturn.success) {
       /* #swagger.responses[422] = {
         description: "Unprocessable Entity.",
@@ -77,9 +78,11 @@ const startSession = async (req, res) => {
       }
     }
     */
-    // wait until the client is created
-    await waitForNestedObject(setupSessionReturn.client, 'pupPage')
-    res.json({ success: true, message: setupSessionReturn.message })
+    res.json({
+      success: true,
+      message: setupSessionReturn.message,
+      status: setupSessionReturn.status || 'starting'
+    })
   } catch (error) {
     logger.error({ sessionId, err: error }, 'Failed to start session')
     res.status(500).json({ success: false, error: error.message })

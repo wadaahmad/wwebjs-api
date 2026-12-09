@@ -2,10 +2,53 @@ const { Client, LocalAuth } = require('whatsapp-web.js')
 const fs = require('fs')
 const path = require('path')
 const sessions = new Map()
-const { baseWebhookURL, sessionFolderPath, maxAttachmentSize, setMessagesAsSeen, webVersion, webVersionCacheType, recoverSessions, chromeBin, headless, releaseBrowserLock, proxyUrl, proxyUsername, proxyPassword } = require('./config')
+const startingSessions = new Set()
+const {
+  baseWebhookURL,
+  sessionFolderPath,
+  maxAttachmentSize,
+  setMessagesAsSeen,
+  webVersion,
+  webVersionCacheType,
+  recoverSessions,
+  chromeBin,
+  headless,
+  releaseBrowserLock,
+  proxyUrl,
+  proxyUsername,
+  proxyPassword,
+  authTimeoutMs,
+  maxConcurrentInits
+} = require('./config')
 const { triggerWebhook, waitForNestedObject, isEventEnabled, sendMessageSeenStatus, sleep, patchWWebLibrary } = require('./utils')
 const { logger } = require('./logger')
 const { initWebSocketServer, terminateWebSocketServer, triggerWebSocket } = require('./websocket')
+
+// ═══════════════════════════════════════════════════════════════════
+// Concurrent initialize() semaphore
+// ═══════════════════════════════════════════════════════════════════
+
+let availableInitSlots = Math.max(1, maxConcurrentInits)
+const initWaitQueue = []
+
+const acquireInitSlot = async () => {
+  if (availableInitSlots > 0) {
+    availableInitSlots--
+    return
+  }
+  await new Promise((resolve) => {
+    initWaitQueue.push(resolve)
+  })
+}
+
+const releaseInitSlot = () => {
+  const next = initWaitQueue.shift()
+  if (next) {
+    next()
+    return
+  }
+  availableInitSlots++
+}
 
 // ═══════════════════════════════════════════════════════════════════
 // Webhook Config Persistence
@@ -54,14 +97,21 @@ const validateSession = async (sessionId) => {
 
     // Session not Connected 😢
     if (!sessions.has(sessionId) || !sessions.get(sessionId)) {
-      returnData.message = 'session_not_found'
+      returnData.message = startingSessions.has(sessionId) ? 'session_starting' : 'session_not_found'
       return returnData
     }
 
     const client = sessions.get(sessionId)
+    if (client.initStatus === 'starting' && !client.pupPage) {
+      returnData.message = 'session_starting'
+      return returnData
+    }
     // wait until the client is created
-    await waitForNestedObject(client, 'pupPage')
-      .catch((err) => { return { success: false, state: null, message: err.message } })
+    try {
+      await waitForNestedObject(client, 'pupPage')
+    } catch (err) {
+      return { success: false, state: null, message: err.message }
+    }
 
     // Wait for client.pupPage to be evaluable
     let maxRetry = 0
@@ -107,6 +157,25 @@ const validateSession = async (sessionId) => {
 const sessionFolderExists = async (sessionId) => {
   const targetDirPath = path.join(sessionFolderPath, `session-${sessionId}`)
   return fs.promises.access(targetDirPath).then(() => true).catch(() => false)
+}
+
+// True after a successful WhatsApp Web pair (Chromium profile markers).
+// Incomplete/failed-init folders usually lack these and are safe to wipe.
+const hasWhatsAppAuthData = async (sessionId) => {
+  const chromeDefault = path.join(sessionFolderPath, `session-${sessionId}`, 'Default')
+  const markers = [
+    path.join(chromeDefault, 'IndexedDB', 'https_web.whatsapp.com_0.indexeddb.leveldb'),
+    path.join(chromeDefault, 'IndexedDB', 'https_web.whatsapp.com_0.indexeddb.blob')
+  ]
+  for (const marker of markers) {
+    try {
+      await fs.promises.access(marker)
+      return true
+    } catch (error) {
+      // try next marker
+    }
+  }
+  return false
 }
 
 // Active Map entries plus leftover LocalAuth folders (failed/crashed init)
@@ -175,22 +244,76 @@ const restoreSessions = async () => {
   }
 }
 
+const finishFailedInitialize = async (sessionId, client) => {
+  sessions.delete(sessionId)
+  startingSessions.delete(sessionId)
+  await cleanupFailedClient(sessionId, client)
+  // Avoid leaving a corrupt orphan that breaks the next start
+  if (await sessionFolderExists(sessionId) && !(await hasWhatsAppAuthData(sessionId))) {
+    logger.warn({ sessionId }, 'Removing incomplete session folder after init failure')
+    await deleteSessionFolder(sessionId).catch((rmErr) => {
+      logger.error({ sessionId, err: rmErr }, 'Failed to remove incomplete session folder')
+    })
+  }
+}
+
+const runClientInitialize = async (sessionId, client, options = {}) => {
+  await acquireInitSlot()
+  try {
+    await client.initialize()
+    // Session folder exists after initialize, persist webhook config so it survives restarts
+    if (options.webhookUrl !== undefined) {
+      await saveWebhookConfig(sessionId, client.webhookUrl).catch((err) => {
+        logger.error({ sessionId, err }, 'Failed to save webhook config')
+      })
+    }
+    client.initStatus = 'ready'
+    startingSessions.delete(sessionId)
+    triggerWebSocket(sessionId, 'status', { status: 'ready' })
+  } catch (error) {
+    logger.error({ sessionId, err: error }, 'Initialize error')
+    triggerWebSocket(sessionId, 'status', { status: 'init_failed', error: error.message })
+    await finishFailedInitialize(sessionId, client)
+    throw error
+  } finally {
+    releaseInitSlot()
+  }
+}
+
 // Setup Session
+// options.waitForInit (default true): restore path awaits initialize(); HTTP start uses false.
 const setupSession = async (sessionId, options = {}) => {
+  const waitForInit = options.waitForInit !== false
   try {
     if (sessions.has(sessionId)) {
       return { success: false, message: `Session already exists for: ${sessionId}`, client: sessions.get(sessionId) }
     }
-    logger.info({ sessionId }, 'Session is being initiated')
+    if (startingSessions.has(sessionId)) {
+      return { success: false, message: `Session already starting for: ${sessionId}`, client: sessions.get(sessionId) || null }
+    }
+    startingSessions.add(sessionId)
+
+    // Failed init leaves a Chromium profile without WA auth; reusing it often
+    // causes inject timeouts. Wipe incomplete folders only — keep paired auth
+    // so restoreSessions / stop→start still work.
+    if (await sessionFolderExists(sessionId) && !(await hasWhatsAppAuthData(sessionId))) {
+      logger.warn({ sessionId }, 'Incomplete/orphan session folder found, removing before init')
+      await deleteSessionFolder(sessionId)
+    }
+
+    logger.info({ sessionId, waitForInit, authTimeoutMs }, 'Session is being initiated')
     // Disable the delete folder from the logout function (will be handled separately)
     const localAuth = new LocalAuth({ clientId: sessionId, dataPath: sessionFolderPath })
     delete localAuth.logout
     localAuth.logout = () => { }
 
     const clientOptions = {
+      authTimeoutMs,
       puppeteer: {
         executablePath: chromeBin,
         headless,
+        timeout: authTimeoutMs,
+        protocolTimeout: authTimeoutMs,
         args: [
           '--autoplay-policy=user-gesture-required',
           '--disable-background-networking',
@@ -263,6 +386,7 @@ const setupSession = async (sessionId, options = {}) => {
     }
 
     const client = new Client(clientOptions)
+    client.initStatus = 'starting'
 
     // Webhook URL provided via API (null/empty clears it) takes precedence over the one persisted on disk
     client.webhookUrl = options.webhookUrl !== undefined ? (options.webhookUrl || null) : await loadWebhookConfig(sessionId)
@@ -277,31 +401,32 @@ const setupSession = async (sessionId, options = {}) => {
       }
     }
 
-    try {
-      client.once('ready', () => {
-        patchWWebLibrary(client).catch((err) => {
-          logger.error({ sessionId, err }, 'Failed to patch WWebJS library')
-        })
+    client.once('ready', () => {
+      patchWWebLibrary(client).catch((err) => {
+        logger.error({ sessionId, err }, 'Failed to patch WWebJS library')
       })
-      initWebSocketServer(sessionId)
-      initializeEvents(client, sessionId)
-      await client.initialize()
-      // Session folder exists after initialize, persist webhook config so it survives restarts
-      if (options.webhookUrl !== undefined) {
-        await saveWebhookConfig(sessionId, client.webhookUrl).catch((err) => {
-          logger.error({ sessionId, err }, 'Failed to save webhook config')
-        })
-      }
+    })
+    initWebSocketServer(sessionId)
+    initializeEvents(client, sessionId)
+    // Register before initialize so QR/status endpoints + WS work during async start
+    sessions.set(sessionId, client)
+
+    if (!waitForInit) {
+      runClientInitialize(sessionId, client, options).catch((error) => {
+        logger.error({ sessionId, err: error }, 'Background session initialize failed')
+      })
+      return { success: true, message: 'Session starting', status: 'starting', client }
+    }
+
+    try {
+      await runClientInitialize(sessionId, client, options)
     } catch (error) {
-      logger.error({ sessionId, err: error }, 'Initialize error')
-      await cleanupFailedClient(sessionId, client)
       throw error
     }
 
-    // Save the session to the Map
-    sessions.set(sessionId, client)
-    return { success: true, message: 'Session initiated successfully', client }
+    return { success: true, message: 'Session initiated successfully', status: 'ready', client }
   } catch (error) {
+    startingSessions.delete(sessionId)
     return { success: false, message: error.message, client: null }
   }
 }
@@ -688,6 +813,7 @@ const destroySession = async (sessionId) => {
       }
     }
     sessions.delete(sessionId)
+    startingSessions.delete(sessionId)
   } catch (error) {
     logger.error({ sessionId, err: error }, 'Failed to stop session')
     throw error
@@ -698,6 +824,7 @@ const deleteSession = async (sessionId, validation) => {
   try {
     const client = sessions.get(sessionId)
     if (!client) {
+      startingSessions.delete(sessionId)
       // Failed/crashed init leaves LocalAuth on disk with no in-memory client
       if (await sessionFolderExists(sessionId)) {
         logger.info({ sessionId }, 'Removing orphan session folder')
@@ -728,6 +855,7 @@ const deleteSession = async (sessionId, validation) => {
       maxDelay++
     }
     sessions.delete(sessionId)
+    startingSessions.delete(sessionId)
     await deleteSessionFolder(sessionId)
   } catch (error) {
     logger.error({ sessionId, err: error }, 'Failed to delete session')

@@ -29,6 +29,10 @@ const trustProxy = process.env.TRUST_PROXY ? (process.env.TRUST_PROXY).toLowerCa
 const proxyUrl = process.env.PROXY_URL || null
 const proxyUsername = process.env.PROXY_USERNAME ?? null
 const proxyPassword = process.env.PROXY_PASSWORD ?? null
+// Puppeteer / whatsapp-web.js default waits are 30s; raise for slow Chromium + inject.
+const authTimeoutMs = parseInt(process.env.AUTH_TIMEOUT_MS, 10) || 120000
+// Cap parallel Chromium initialize() calls to avoid stampeding the host.
+const maxConcurrentInits = parseInt(process.env.MAX_CONCURRENT_INITS, 10) || 2
 
 module.exports = {
   servicePort,
@@ -57,5 +61,7 @@ module.exports = {
   trustProxy,
   proxyUrl,
   proxyUsername,
-  proxyPassword
+  proxyPassword,
+  authTimeoutMs,
+  maxConcurrentInits
 }
