@@ -51,15 +51,24 @@ const triggerWebSocket = (sessionId, dataType, data) => {
   }
 }
 
+// BASE_PATH defaults to '/' in config; treat root/empty as no prefix so we match /ws/:id
+// (otherwise `${basePath}/ws/` becomes "//ws/" and every upgrade is destroyed).
+const websocketPathPrefix = () => {
+  const raw = (basePath || '').trim()
+  if (!raw || raw === '/') {
+    return ''
+  }
+  return raw.replace(/\/+$/, '')
+}
+
 const handleUpgrade = (request, socket, head) => {
   const host = request.headers['x-forwarded-host'] || request.headers.host
   const baseUrl = 'ws://' + host + '/'
   const { pathname } = new URL(request.url, baseUrl)
 
-  // Handle base path for WebSocket connections
-  const wsPath = basePath ? `${basePath}/ws/` : '/ws/'
+  const wsPath = `${websocketPathPrefix()}/ws/`
   if (pathname.startsWith(wsPath)) {
-    const pathParts = pathname.split('/')
+    const pathParts = pathname.split('/').filter(Boolean)
     const sessionId = pathParts[pathParts.length - 1]
     const server = wssMap.get(sessionId)
     if (server) {
