@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build/push wwebjs-api worker image, then refresh workers in the wweb-admin stack.
-# Live runtime no longer starts the standalone compose `api` service.
+# Build/push wwebjs-api worker image, then refresh workers via the wweb-admin orchestrator.
+# Pins WORKER_IMAGE_TAG in the sibling stack; orchestrator recreates managed containers.
+# Live runtime does not start the standalone compose `api` service.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -52,10 +53,10 @@ fi
 upsert_env WORKER_IMAGE_TAG "$IMAGE_TAG" "${WWEB_ADMIN_PATH}/.env"
 echo "Set WORKER_IMAGE_TAG=${IMAGE_TAG} in ${WWEB_ADMIN_PATH}/.env"
 
-# Refresh workers only (gateway stays on its own ADMIN_IMAGE_TAG).
+# Pull image, recreate wweb-admin with new tag, rm managed workers; orchestrator recreates.
 (
   cd "$WWEB_ADMIN_PATH"
   DEPLOY_MODE=workers WORKER_IMAGE_TAG="$IMAGE_TAG" ./update-live.sh workers
 )
 
-echo "worker tag=${IMAGE_TAG} via wweb-admin"
+echo "worker tag=${IMAGE_TAG} pinned; orchestrator owns worker containers"

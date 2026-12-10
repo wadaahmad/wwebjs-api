@@ -67,7 +67,7 @@ task('registry:build', function () {
     run('cd {{deploy_path}} && REGISTRY_BUILD=1 ./{{script_file}}', ['tty' => true]);
 });
 
-desc('Deploy workers via wweb-admin stack (does not rebuild gateway)');
+desc('Deploy workers via wweb-admin orchestrator (does not rebuild gateway)');
 task('script:deploy', function () {
     if (!get('deploy_runtime')) {
         writeln('Skip script:deploy on builder-only host ' . get('hostname'));
@@ -76,14 +76,14 @@ task('script:deploy', function () {
     run('cd {{deploy_path}} && REGISTRY_BUILD=0 ./{{script_file}}', ['tty' => true]);
 });
 
-desc('Docker compose ps (wweb-admin stack)');
+desc('Docker compose ps (wweb-admin stack) + managed workers');
 task('docker:ps', function () {
-    run('cd {{wweb_admin_path}} && docker compose ps -a', ['tty' => true]);
+    run('cd {{wweb_admin_path}} && docker compose ps -a && docker ps --filter label=wweb.managed=1', ['tty' => true]);
 });
 
-desc('Docker compose logs (wwebjs-primary)');
+desc('Docker compose logs (wweb-admin gateway)');
 task('docker:logs', function () {
-    run('cd {{wweb_admin_path}} && docker compose logs -f --tail=200 wwebjs-primary', ['tty' => true]);
+    run('cd {{wweb_admin_path}} && docker compose logs -f --tail=200 wweb-admin', ['tty' => true]);
 });
 
 desc('Deploy your project');
