@@ -134,6 +134,22 @@ npm run start
 
 5. Access the API at `http://localhost:3000`
 
+## Device fingerprint (per NODE_ID)
+
+Each container derives a **stable** browser fingerprint from `NODE_ID` (fallback: hostname): UA, platform, viewport, languages, timezone, `hardwareConcurrency` ∈ {4,6,8}, `deviceMemory` ∈ {4,8,16} GB, screen metrics, and WebGL vendor/renderer (no llvmpipe; no Canvas noise).
+
+Client Hints stay aligned with the spoofed UA: CDP `Network.setUserAgentOverride` (Sec-CH-UA headers) plus `navigator.userAgentData` (`uaChPlatform` Windows/macOS/Linux). Chromium also gets `--window-size` matching the viewport so the window is not larger than the virtual screen.
+
+Overrides (optional): `USER_AGENT`, `DEVICE_PLATFORM`, `VIEWPORT`, `TZ`, `HW_CONCURRENCY`, `DEVICE_MEMORY`, `WEBGL_VENDOR`, `WEBGL_RENDERER`.
+
+Chromium also starts with `--lang=id-ID` and a WebRTC public-interface IP policy. Docker images include liberation + Noto Color Emoji fonts; compose defaults `shm_size=1gb` and `TZ=Asia/Jakarta`.
+
+Uniqueness smoke check (10 sample NODE_IDs):
+
+```bash
+node scripts/smoke-fingerprint-uniqueness.js
+```
+
 ## Testing
 
 Run the test suite with the following command:

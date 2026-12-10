@@ -17,6 +17,9 @@ set('shared_dirs', []);
 // Writable dirs by web server
 set('writable_dirs', []);
 
+// Runtime refreshes workers inside the sibling wweb-admin stack.
+set('wweb_admin_path', '/var/www/web/wweb-admin/');
+
 // Hosts — build/push on bm2 only; runtime on bm3 only
 host('edfalbm2')
     ->hostname('edfalbm2')
@@ -55,7 +58,7 @@ task('script:remove-tmp', function () {
     run('rm -rf /tmp');
 });
 
-desc('Build and push image to local registry (builder hosts only)');
+desc('Build and push worker image to local registry (builder hosts only)');
 task('registry:build', function () {
     if (!get('registry_build')) {
         writeln('Skip registry:build on ' . get('hostname'));
@@ -64,7 +67,7 @@ task('registry:build', function () {
     run('cd {{deploy_path}} && REGISTRY_BUILD=1 ./{{script_file}}', ['tty' => true]);
 });
 
-desc('Deploy script');
+desc('Deploy workers via wweb-admin stack (does not rebuild gateway)');
 task('script:deploy', function () {
     if (!get('deploy_runtime')) {
         writeln('Skip script:deploy on builder-only host ' . get('hostname'));
@@ -73,14 +76,14 @@ task('script:deploy', function () {
     run('cd {{deploy_path}} && REGISTRY_BUILD=0 ./{{script_file}}', ['tty' => true]);
 });
 
-desc('Docker compose ps');
+desc('Docker compose ps (wweb-admin stack)');
 task('docker:ps', function () {
-    run('cd {{deploy_path}} && docker compose ps', ['tty' => true]);
+    run('cd {{wweb_admin_path}} && docker compose ps -a', ['tty' => true]);
 });
 
-desc('Docker compose logs (api)');
+desc('Docker compose logs (wwebjs-primary)');
 task('docker:logs', function () {
-    run('cd {{deploy_path}} && docker compose logs -f --tail=200 api', ['tty' => true]);
+    run('cd {{wweb_admin_path}} && docker compose logs -f --tail=200 wwebjs-primary', ['tty' => true]);
 });
 
 desc('Deploy your project');

@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
+# Build/push wwebjs-api worker image, then refresh workers in the wweb-admin stack.
+# Live runtime no longer starts the standalone compose `api` service.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+WWEB_ADMIN_PATH="${WWEB_ADMIN_PATH:-/var/www/web/wweb-admin}"
+
+upsert_env() {
+  local key="$1"
+  local value="$2"
+  local file="$3"
+  touch "$file"
+  if grep -qE "^${key}=" "$file" 2>/dev/null; then
+    grep -vE "^${key}=" "$file" >"${file}.tmp" || true
+    mv "${file}.tmp" "$file"
+  fi
+  printf '%s=%s\n' "$key" "$value" >>"$file"
+}
 
 git reset --hard
 git pull origin main
@@ -22,16 +38,24 @@ if [[ "${REGISTRY_BUILD:-0}" == "1" ]]; then
   exit 0
 fi
 
-docker compose pull api
-docker compose up -d --remove-orphans
-
-sleep 2
-if ! docker compose ps --status running --services | grep -qx api; then
-  echo "ERROR: api container is not running"
-  docker compose ps -a
-  docker compose logs --tail=100 api
+if [[ ! -d "$WWEB_ADMIN_PATH" ]]; then
+  echo "ERROR: wweb-admin path missing: ${WWEB_ADMIN_PATH}"
+  echo "Deploy/clone wweb-admin first; workers run only via that stack."
+  exit 1
+fi
+if [[ ! -x "$WWEB_ADMIN_PATH/update-live.sh" ]]; then
+  echo "ERROR: ${WWEB_ADMIN_PATH}/update-live.sh missing or not executable"
   exit 1
 fi
 
-echo "tag=${IMAGE_TAG}"
-docker compose ps
+# Pin worker tag in wweb-admin .env without touching ADMIN_IMAGE_TAG.
+upsert_env WORKER_IMAGE_TAG "$IMAGE_TAG" "${WWEB_ADMIN_PATH}/.env"
+echo "Set WORKER_IMAGE_TAG=${IMAGE_TAG} in ${WWEB_ADMIN_PATH}/.env"
+
+# Refresh workers only (gateway stays on its own ADMIN_IMAGE_TAG).
+(
+  cd "$WWEB_ADMIN_PATH"
+  DEPLOY_MODE=workers WORKER_IMAGE_TAG="$IMAGE_TAG" ./update-live.sh workers
+)
+
+echo "worker tag=${IMAGE_TAG} via wweb-admin"

@@ -18,11 +18,13 @@ const {
   proxyUsername,
   proxyPassword,
   authTimeoutMs,
-  maxConcurrentInits
+  maxConcurrentInits,
+  maxSessions
 } = require('./config')
 const { triggerWebhook, waitForNestedObject, isEventEnabled, sendMessageSeenStatus, sleep, patchWWebLibrary } = require('./utils')
 const { logger } = require('./logger')
 const { initWebSocketServer, terminateWebSocketServer, triggerWebSocket } = require('./websocket')
+const { deviceFingerprint, applyDeviceFingerprint } = require('./deviceFingerprint')
 
 // ═══════════════════════════════════════════════════════════════════
 // Concurrent initialize() semaphore
@@ -282,6 +284,8 @@ const runClientInitialize = async (sessionId, client, options = {}) => {
 
 // Setup Session
 // options.waitForInit (default true): restore path awaits initialize(); HTTP start uses false.
+const activeSessionCount = () => sessions.size + startingSessions.size
+
 const setupSession = async (sessionId, options = {}) => {
   const waitForInit = options.waitForInit !== false
   try {
@@ -290,6 +294,14 @@ const setupSession = async (sessionId, options = {}) => {
     }
     if (startingSessions.has(sessionId)) {
       return { success: false, message: `Session already starting for: ${sessionId}`, client: sessions.get(sessionId) || null }
+    }
+    // Capacity gate: max sessions per Docker/node (existing session reconnect still hits "already exists").
+    if (!sessions.has(sessionId) && activeSessionCount() >= maxSessions) {
+      return {
+        success: false,
+        message: `session_limit_reached: max ${maxSessions} sessions on this node`,
+        status: 'session_limit_reached'
+      }
     }
     startingSessions.add(sessionId)
 
@@ -307,13 +319,16 @@ const setupSession = async (sessionId, options = {}) => {
     delete localAuth.logout
     localAuth.logout = () => { }
 
+    const fp = deviceFingerprint
     const clientOptions = {
       authTimeoutMs,
+      userAgent: fp.userAgent,
       puppeteer: {
         executablePath: chromeBin,
         headless,
         timeout: authTimeoutMs,
         protocolTimeout: authTimeoutMs,
+        defaultViewport: fp.viewport,
         args: [
           '--autoplay-policy=user-gesture-required',
           '--disable-background-networking',
@@ -353,6 +368,9 @@ const setupSession = async (sessionId, options = {}) => {
           '--disable-setuid-sandbox',
           '--no-sandbox',
           '--disable-blink-features=AutomationControlled',
+          '--lang=id-ID',
+          '--force-webrtc-ip-handling-policy=default_public_interface_only',
+          `--window-size=${fp.viewport.width},${fp.viewport.height}`,
           // Route Chromium outbound traffic through PROXY_URL when configured.
           ...(proxyUrl ? [`--proxy-server=${proxyUrl}`] : [])
         ]
@@ -401,7 +419,18 @@ const setupSession = async (sessionId, options = {}) => {
       }
     }
 
+    // Align Client Hints + navigator patches as soon as Puppeteer page exists.
+    client.on('loading_screen', () => {
+      if (client.pupPage) {
+        applyDeviceFingerprint(client.pupPage, fp).catch(() => {})
+      }
+    })
     client.once('ready', () => {
+      if (client.pupPage) {
+        applyDeviceFingerprint(client.pupPage, fp).catch((err) => {
+          logger.warn({ sessionId, err }, 'Device fingerprint patch failed')
+        })
+      }
       patchWWebLibrary(client).catch((err) => {
         logger.error({ sessionId, err }, 'Failed to patch WWebJS library')
       })
@@ -888,6 +917,8 @@ const flushSessions = async (deleteOnlyInactive) => {
 
 module.exports = {
   sessions,
+  startingSessions,
+  activeSessionCount,
   setupSession,
   restoreSessions,
   validateSession,

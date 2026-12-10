@@ -23,6 +23,8 @@ const channelController = require('./controllers/channelController')
 
 // API endpoint to check if server is alive
 routes.get('/ping', healthController.ping)
+// Node capacity + fingerprint (used by wweb-admin worker registry /ops)
+routes.get('/node/info', middleware.apikey, healthController.nodeInfo)
 // API basic callback
 if (enableLocalCallbackExample) {
   routes.post('/localCallbackExample', [middleware.apikey, middleware.rateLimiter], healthController.localCallbackExample)

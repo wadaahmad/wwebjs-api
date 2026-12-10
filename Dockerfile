@@ -35,6 +35,8 @@ FROM base
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     fonts-freefont-ttf \
+    fonts-liberation \
+    fonts-noto-color-emoji \
     chromium \
     ffmpeg && \
     apt-get clean && \

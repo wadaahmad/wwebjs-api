@@ -33,6 +33,21 @@ const proxyPassword = process.env.PROXY_PASSWORD ?? null
 const authTimeoutMs = parseInt(process.env.AUTH_TIMEOUT_MS, 10) || 120000
 // Cap parallel Chromium initialize() calls to avoid stampeding the host.
 const maxConcurrentInits = parseInt(process.env.MAX_CONCURRENT_INITS, 10) || 2
+// Soft cap on concurrent WhatsApp sessions in this container (anti bot-farm density).
+const maxSessions = parseInt(process.env.MAX_SESSIONS, 10) || 5
+// wweb-admin gateway registration (empty = standalone / no heartbeat).
+// GATEWAY_REGISTER_URL preferred; MOUTBOX_REGISTER_URL kept as deprecated alias.
+const gatewayRegisterUrl = (
+  process.env.GATEWAY_REGISTER_URL ||
+  process.env.MOUTBOX_REGISTER_URL ||
+  ''
+).replace(/\/+$/, '')
+const workerRegisterSecret =
+  process.env.WORKER_REGISTER_SECRET ||
+  process.env.MOUTBOX_REGISTER_SECRET ||
+  ''
+// URL the gateway uses to reach this worker (Docker DNS + optional BASE_PATH).
+const publicBaseUrl = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '')
 
 module.exports = {
   servicePort,
@@ -63,5 +78,12 @@ module.exports = {
   proxyUsername,
   proxyPassword,
   authTimeoutMs,
-  maxConcurrentInits
+  maxConcurrentInits,
+  maxSessions,
+  gatewayRegisterUrl,
+  workerRegisterSecret,
+  // Deprecated aliases (prefer gatewayRegisterUrl / workerRegisterSecret).
+  moutboxRegisterUrl: gatewayRegisterUrl,
+  moutboxRegisterSecret: workerRegisterSecret,
+  publicBaseUrl
 }
