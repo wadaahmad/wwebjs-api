@@ -18,7 +18,7 @@ set('shared_dirs', []);
 set('writable_dirs', []);
 
 // Runtime refreshes workers inside the sibling wweb-admin stack.
-set('wweb_admin_path', '/var/www/web/wweb-admin/');
+set('wweb_admin_path', '/var/www/web/wweb_admin/');
 
 // Hosts — build/push on bm2 only; runtime on bm3 only
 host('edfalbm2')
