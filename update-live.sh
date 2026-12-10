@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-WWEB_ADMIN_PATH="${WWEB_ADMIN_PATH:-/var/www/web/wweb-admin}"
+WWEB_ADMIN_PATH="${WWEB_ADMIN_PATH:-/var/www/web/wweb_admin}"
 
 upsert_env() {
   local key="$1"
